@@ -126,6 +126,19 @@ public final class AuthService implements AutoCloseable {
         }
     }
 
+    public void saveDispatcherChanges(Dispatcher dispatcher) {
+        requireCurrent(dispatcher);
+        saveChanges();
+    }
+
+    public void setDuty(Driver driver, boolean onDuty) {
+        requireCurrent(driver);
+        if (driver.isBusy() && !onDuty) throw new IllegalStateException("Finish the delivery first.");
+        if (onDuty) driver.goOnDuty();
+        else driver.goOffDuty();
+        saveChanges();
+    }
+
     public List<Driver> drivers() {
         if (!(currentUser() instanceof Dispatcher)) {
             throw new SecurityException("Only the dispatcher can list drivers.");

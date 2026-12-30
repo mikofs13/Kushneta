@@ -100,7 +100,7 @@ public class Main {
 
     }
 
-    private static RoadGraph createDemoMap() {
+    static RoadGraph createDemoMap() {
         RoadGraph map = new RoadGraph();
         map.addLocation("Lebu");
         map.addLocation("Mexico");

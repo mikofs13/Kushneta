@@ -5,6 +5,7 @@ import et.kushneta.dispatch.Recommendation;
 import et.kushneta.model.*;
 import et.kushneta.routing.DijkstraRouter;
 import et.kushneta.routing.RoadGraph;
+import et.kushneta.routing.Road;
 import et.kushneta.routing.Route;
 
 import java.math.BigDecimal;
@@ -40,6 +41,21 @@ public class OrderService {
         this.dispatch = new DispatchService(this.map);
     }
 
+    public List<String> locations() {
+        return map.getLocations().stream().sorted().toList();
+    }
+
+    public Optional<Route> pickupRoute(Driver driver, String orderId) {
+        Order order = requireOrder(driver, orderId);
+        return router.shortestPath(map, driver.getCurrentLocationId(), order.getPickupLocationId());
+    }
+
+    public Restaurant restaurantFor(User user, String orderId) {
+        Order order = requireOrder(user, orderId);
+        return auth.state.restaurants.stream()
+                .filter(r -> r.getRestaurantId().equals(order.getRestaurantId())).findFirst().orElse(null);
+    }
+
     public void addRestaurant(Dispatcher dispatcher, Restaurant restaurant) {
         auth.requireCurrent(dispatcher);
         if (!map.hasLocation(restaurant.getLocationId())) throw new IllegalArgumentException("Unknown location.");
@@ -56,6 +72,11 @@ public class OrderService {
         auth.requireCurrent(user);
         if (user instanceof Dispatcher) return List.copyOf(auth.state.restaurants);
         return auth.state.restaurants.stream().filter(Restaurant::isOpen).toList();
+    }
+
+    public List<Road> roadsFrom(Dispatcher dispatcher, String location) {
+        auth.requireCurrent(dispatcher);
+        return map.getRoadsFrom(location);
     }
 
     public void setRoadOpen(Dispatcher dispatcher, String from, String to, boolean open) {
