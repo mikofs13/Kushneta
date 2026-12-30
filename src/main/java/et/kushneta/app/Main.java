@@ -166,6 +166,48 @@ public class Main {
                 PricingService.calculateOperatingCost(vehicle, totalMetres));
     }
 
+    private static void testAutoSave() throws IOException, InterruptedException {
+        Path directory = Files.createTempDirectory("kushneta-autosave-");
+        char[] password = java.util.UUID.randomUUID().toString().toCharArray();
+        try {
+            try (AuthService auth = new AuthService(directory)) {
+                prepareDemoOrders(auth, password);
+                Dispatcher dispatcher = (Dispatcher) auth.currentUser();
+                new OrderService(auth).setRoadOpen(dispatcher, "Mexico", "Bole", false);
+            }
+
+            // No setup or manual loading on the second launch.
+            try (AuthService auth = new AuthService(directory)) {
+                OrderService service = new OrderService(auth);
+                Customer customer = (Customer) auth.login("abel", password);
+                Restaurant cafe = service.restaurants(customer).getFirst();
+                MenuItem burger = cafe.findMenuItem("B1");
+                System.out.println(cafe.getRestaurantName() + " - burgers left: " + burger.getStockQuantity());
+                Cart cart = new Cart(cafe);
+                cart.addItem("B1", 1);
+                System.out.println("Route after closure: " + service.quote(customer, cart, "Bole", DeliveryType.STANDARD).getRoute());
+                System.out.println("Orders restored: " + service.getCustomerHistory(customer).size());
+                auth.logout();
+
+                Driver driver = (Driver) auth.login("kaleb", password);
+                Order trip = service.getDriverAssignments(driver).getFirst();
+                System.out.println("Resumed trip: " + trip.getStatus() + " to " + trip.getDestinationId());
+                int before = service.deliveryProgress(driver, trip.getOrderId());
+                Thread.sleep(4000); // One percent of this six-minute trip takes 3.6 seconds.
+                System.out.println("Progress: " + before + "% -> " + service.deliveryProgress(driver, trip.getOrderId()) + "%");
+            }
+            System.out.println("Backup created: " + Files.exists(directory.resolve("accounts.bak")));
+        } finally {
+            cleanDemoDirectory(directory);
+        }
+    }
+
+    private static void cleanDemoDirectory(Path directory) throws IOException {
+        Files.deleteIfExists(directory.resolve("accounts.bak"));
+        Files.deleteIfExists(directory.resolve("accounts.bin"));
+        Files.deleteIfExists(directory);
+    }
+
     private static void testOrderStorage() throws IOException {
         Path directory = Files.createTempDirectory("kushneta-orders-");
         char[] password = java.util.UUID.randomUUID().toString().toCharArray();
@@ -198,8 +240,7 @@ public class Main {
                 System.out.println("Kaleb busy: " + auth.drivers().getFirst().isBusy());
             }
         } finally {
-            Files.deleteIfExists(directory.resolve("accounts.bin"));
-            Files.deleteIfExists(directory);
+            cleanDemoDirectory(directory);
         }
     }
 
@@ -207,10 +248,13 @@ public class Main {
         OrderService service = new OrderService(auth, createDemoMap());
         Dispatcher dispatcher = auth.setupDispatcher("selam", "Selam", password);
         Customer customer = auth.registerCustomer("abel", "Abel", password);
-        auth.login("abel", password);
+        auth.login("selam", password);
         Restaurant cafe = new Restaurant("R001", "Buna Cafe", "Lebu", "0911111111", true);
         MenuItem burger = new MenuItem("B1", "Burger", BigDecimal.valueOf(300), 500, 10, true);
         cafe.addMenuItem(burger);
+        service.addRestaurant(dispatcher, cafe);
+        auth.logout();
+        auth.login("abel", password);
         Cart cart = new Cart(cafe);
         cart.addItem("B1", 2);
         Order first = service.placeOrder(customer, service.quote(customer, cart, "Bole", DeliveryType.STANDARD));
@@ -273,8 +317,7 @@ public class Main {
                 }
             }
         } finally {
-            Files.deleteIfExists(directory.resolve("accounts.bin"));
-            Files.deleteIfExists(directory);
+            cleanDemoDirectory(directory);
         }
     }
 
@@ -843,6 +886,10 @@ public class Main {
     }
 
     public static void main(String[] args) throws InterruptedException, IOException {
+        if (args.length > 0 && "autosave".equalsIgnoreCase(args[0])) {
+            testAutoSave();
+            return;
+        }
         if (args.length > 0 && "orders".equalsIgnoreCase(args[0])) {
             testOrderStorage();
             return;

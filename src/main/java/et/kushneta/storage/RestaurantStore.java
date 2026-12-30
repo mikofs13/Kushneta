@@ -17,13 +17,7 @@ public class RestaurantStore {
         Path temp = Files.createTempFile(file.toAbsolutePath().getParent(), "restaurants-", ".tmp");
         try {
             try (DataOutputStream out = new DataOutputStream(Files.newOutputStream(temp))) {
-                out.writeUTF(FORMAT);
-                out.writeInt(restaurants.size());
-                Set<String> ids = new HashSet<>();
-                for (Restaurant restaurant : restaurants) {
-                    if (!ids.add(restaurant.getRestaurantId())) throw new IOException("Duplicate restaurant ID.");
-                    writeRestaurant(out, restaurant);
-                }
+                write(out, restaurants);
             }
             Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING);
         } finally {
@@ -51,10 +45,28 @@ public class RestaurantStore {
         }
     }
 
+    public static void write(DataOutputStream out, List<Restaurant> restaurants) throws IOException {
+        out.writeUTF(FORMAT);
+        out.writeInt(restaurants.size());
+        Set<String> ids = new HashSet<>();
+        for (Restaurant restaurant : restaurants) {
+            if (!ids.add(restaurant.getRestaurantId())) throw new IOException("Duplicate restaurant ID.");
+            writeRestaurant(out, restaurant);
+        }
+    }
+
     public static List<Restaurant> load(Path file) throws IOException {
+        try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
+            List<Restaurant> restaurants = read(in);
+            if (in.read() != -1) throw new IOException("Unexpected data after restaurants.");
+            return restaurants;
+        }
+    }
+
+    public static List<Restaurant> read(DataInputStream in) throws IOException {
         List<Restaurant> restaurants = new ArrayList<>();
         Set<String> ids = new HashSet<>();
-        try (DataInputStream in = new DataInputStream(Files.newInputStream(file))) {
+        try {
             if (!FORMAT.equals(in.readUTF())) throw new IOException("Unsupported restaurant file.");
             int count = in.readInt();
             if (count < 0) throw new IOException("Invalid restaurant count.");
@@ -63,7 +75,6 @@ public class RestaurantStore {
                 if (!ids.add(restaurant.getRestaurantId())) throw new IOException("Duplicate restaurant ID.");
                 restaurants.add(restaurant);
             }
-            if (in.read() != -1) throw new IOException("Unexpected data after restaurants.");
             return restaurants;
         } catch (IllegalArgumentException | EOFException error) {
             throw new IOException("Damaged restaurant file.", error);

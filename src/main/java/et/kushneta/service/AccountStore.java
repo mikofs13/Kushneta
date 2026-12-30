@@ -2,6 +2,8 @@ package et.kushneta.service;
 
 import et.kushneta.model.*;
 import et.kushneta.storage.OrderStore;
+import et.kushneta.storage.RestaurantStore;
+import et.kushneta.storage.RoadMapStore;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -10,7 +12,8 @@ import java.util.*;
 final class AccountStore {
     private static final String OLD_FORMAT = "Kushneta-accounts-v1-PBKDF2-HMAC-SHA256";
     private static final String DRIVER_FORMAT = "Kushneta-accounts-v2-PBKDF2-HMAC-SHA256";
-    private static final String FORMAT = "Kushneta-accounts-v3-PBKDF2-HMAC-SHA256";
+    private static final String ORDER_FORMAT = "Kushneta-accounts-v3-PBKDF2-HMAC-SHA256";
+    private static final String FORMAT = "Kushneta-accounts-v4-PBKDF2-HMAC-SHA256";
     private final Path file;
 
     AccountStore(Path directory) throws IOException {
@@ -18,12 +21,19 @@ final class AccountStore {
         file = directory.resolve("accounts.bin");
     }
 
-    void load(Map<String, AuthService.Account> accounts, Map<String, Order> orders) throws IOException {
-        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return;
-        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+    void load(Map<String, AuthService.Account> accounts, AppState state) throws IOException {
+        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.exists(file.resolveSibling("accounts.bak"))) throw new IOException("Main save is missing.");
+            return;
+        }
+        readFile(file, accounts, state);
+    }
+
+    private void readFile(Path source, Map<String, AuthService.Account> accounts, AppState state) throws IOException {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(source)))) {
             String version = in.readUTF();
             boolean oldFormat = OLD_FORMAT.equals(version);
-            boolean hasOrders = FORMAT.equals(version);
+            boolean hasOrders = ORDER_FORMAT.equals(version) || FORMAT.equals(version);
             if ((!oldFormat && !DRIVER_FORMAT.equals(version) && !hasOrders)
                     || in.readInt() != PasswordHasher.ITERATIONS) {
                 throw new IOException("Unsupported account file.");
@@ -57,14 +67,38 @@ final class AccountStore {
                 accounts.put(username, new AuthService.Account(user, new PasswordHasher.Credential(salt, hash)));
                 usersById.put(id, user);
             }
-            if (hasOrders) OrderStore.read(in, orders, usersById);
+            if (hasOrders) OrderStore.read(in, state.orders, usersById);
+            if (FORMAT.equals(version)) {
+                state.map = RoadMapStore.read(in);
+                state.restaurants.addAll(RestaurantStore.read(in));
+            }
             if (dispatchers != 1 || in.read() != -1) throw new IOException("Invalid account file.");
         } catch (IllegalArgumentException | EOFException e) {
             throw new IOException("The account file is damaged. Restore a backup.", e);
         }
     }
 
-    void save(Collection<AuthService.Account> accounts, Collection<Order> orders) throws IOException {
+    void restoreBackup() throws IOException {
+        Path backup = file.resolveSibling("accounts.bak");
+        readFile(backup, new HashMap<>(), new AppState());
+        if (Files.exists(file)) {
+            Path damaged = Files.createTempFile(file.getParent(), "unreadable-", ".bin");
+            Files.copy(file, damaged, StandardCopyOption.REPLACE_EXISTING);
+        }
+        replaceWithCopy(backup, file);
+    }
+
+    private void replaceWithCopy(Path source, Path target) throws IOException {
+        Path temp = Files.createTempFile(target.getParent(), "copy-", ".tmp");
+        try {
+            Files.copy(source, temp, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    void save(Collection<AuthService.Account> accounts, AppState state) throws IOException {
         Path temp = Files.createTempFile(file.getParent(), "accounts-", ".tmp");
         try {
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)))) {
@@ -86,7 +120,13 @@ final class AccountStore {
                     out.write(account.credential().salt());
                     out.write(account.credential().hash());
                 }
-                OrderStore.write(out, orders);
+                OrderStore.write(out, state.orders.values());
+                RoadMapStore.write(out, state.map);
+                RestaurantStore.write(out, state.restaurants);
+            }
+            if (Files.exists(file)) {
+                if (Files.mismatch(file, temp) == -1) return;
+                replaceWithCopy(file, file.resolveSibling("accounts.bak"));
             }
             Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {

@@ -10,7 +10,7 @@ public final class AuthService implements AutoCloseable {
     record Account(User user, PasswordHasher.Credential credential) {}
 
     private final Map<String, Account> accounts = new LinkedHashMap<>();
-    private final Map<String, Order> orders = new LinkedHashMap<>();
+    final AppState state = new AppState();
     private final Session session = new Session();
     private final AccountStore store;
     private boolean closed;
@@ -22,12 +22,30 @@ public final class AuthService implements AutoCloseable {
 
     public AuthService(Path directory) throws IOException {
         store = new AccountStore(directory);
-        store.load(accounts, orders);
+        store.load(accounts, state);
+        state.resumeTrips();
     }
 
-    // Every OrderService in this session uses the same restored orders.
-    Map<String, Order> orders() {
-        return orders;
+    public static void restoreBackup(Path directory) throws IOException {
+        new AccountStore(directory).restoreBackup();
+    }
+
+    boolean isPersistent() {
+        return store != null;
+    }
+
+    void saveChanges() {
+        ensureOpen();
+        if (store == null || accounts.isEmpty()) return;
+        try {
+            store.save(accounts.values(), state);
+        } catch (IOException failure) {
+            // Do not keep using unsaved changes or retry them silently on close.
+            closed = true;
+            session.logout();
+            state.stopAll();
+            throw new java.io.UncheckedIOException("Save failed. Reopen the last saved session.", failure);
+        }
     }
 
     static String normalize(String name) {
@@ -67,7 +85,7 @@ public final class AuthService implements AutoCloseable {
         Account account = new Account(user, PasswordHasher.create(password));
         accounts.put(key, account);
         try {
-            if (store != null) store.save(accounts.values(), orders.values());
+            if (store != null) store.save(accounts.values(), state);
         } catch (IOException failure) {
             accounts.remove(key);
             throw new IllegalStateException("Could not save the account.", failure);
@@ -93,6 +111,7 @@ public final class AuthService implements AutoCloseable {
     }
 
     public void logout() {
+        saveChanges();
         session.logout();
     }
 
@@ -121,8 +140,10 @@ public final class AuthService implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
-        logout();
+        if (closed) return;
+        session.logout();
         closed = true;
-        if (store != null && !accounts.isEmpty()) store.save(accounts.values(), orders.values());
+        state.stopAll();
+        if (store != null && !accounts.isEmpty()) store.save(accounts.values(), state);
     }
 }

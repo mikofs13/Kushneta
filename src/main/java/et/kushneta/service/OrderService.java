@@ -27,11 +27,45 @@ public class OrderService {
     private final RoadGraph map;
     private final DijkstraRouter router = new DijkstraRouter();
 
+    public OrderService(AuthService auth) {
+        this(auth, auth.state.map);
+    }
+
     public OrderService(AuthService auth, RoadGraph map) {
         this.auth = java.util.Objects.requireNonNull(auth);
-        this.orders = auth.orders();
-        this.map = java.util.Objects.requireNonNull(map);
-        this.dispatch = new DispatchService(map);
+        this.orders = auth.state.orders;
+        // The supplied map seeds a new project. A saved map keeps its road closures.
+        if (auth.state.map.getLocations().isEmpty()) auth.state.map = java.util.Objects.requireNonNull(map);
+        this.map = auth.state.map;
+        this.dispatch = new DispatchService(this.map);
+    }
+
+    public void addRestaurant(Dispatcher dispatcher, Restaurant restaurant) {
+        auth.requireCurrent(dispatcher);
+        if (!map.hasLocation(restaurant.getLocationId())) throw new IllegalArgumentException("Unknown location.");
+        for (Restaurant existing : auth.state.restaurants) {
+            if (existing.getRestaurantId().equals(restaurant.getRestaurantId())) {
+                throw new IllegalArgumentException("Duplicate restaurant ID.");
+            }
+        }
+        auth.state.restaurants.add(restaurant);
+        auth.saveChanges();
+    }
+
+    public List<Restaurant> restaurants(User user) {
+        auth.requireCurrent(user);
+        if (user instanceof Dispatcher) return List.copyOf(auth.state.restaurants);
+        return auth.state.restaurants.stream().filter(Restaurant::isOpen).toList();
+    }
+
+    public void setRoadOpen(Dispatcher dispatcher, String from, String to, boolean open) {
+        auth.requireCurrent(dispatcher);
+        map.setRoadOpen(from, to, open);
+        auth.saveChanges();
+    }
+
+    public int deliveryProgress(User user, String orderId) {
+        return auth.state.progress(requireOrder(user, orderId));
     }
 
     private Route findRoute(String from, String to) {
@@ -109,11 +143,14 @@ public class OrderService {
             throw new IllegalArgumentException("The customer must confirm their own quote.");
         }
         quote.revalidate();
+        Restaurant restaurant = quote.cart.getRestaurant();
+        if (auth.isPersistent() && !auth.state.restaurants.contains(restaurant)) {
+            throw new IllegalStateException("Use a restaurant from the saved catalog.");
+        }
         Route currentRoute = findRoute(quote.pickup, quote.destination);
         if (currentRoute.getTotalMetres() != quote.route.getTotalMetres()) {
             throw new IllegalStateException("Delivery distance changed. Review a new quote.");
         }
-        Restaurant restaurant = quote.cart.getRestaurant();
         Order order = new Order("ORD-" + UUID.randomUUID(), customer.getUserId(),
                 restaurant.getRestaurantId(), quote.pickup, quote.destination, quote.lines, quote.type,
                 quote.fee, currentRoute);
@@ -123,6 +160,7 @@ public class OrderService {
             restaurant.findMenuItem(line.getItemId()).reduceStock(line.getQuantity());
         }
         orders.put(order.getOrderId(), order);
+        auth.saveChanges();
         quote.confirmed = true;
         quote.cart.clear();
         return order;
@@ -222,19 +260,27 @@ public class OrderService {
     public Route assignDriver(Dispatcher dispatcher, String orderId, Driver driver) {
         Order order = pendingOrder(dispatcher, orderId);
         auth.requireRegisteredDriver(driver);
-        return dispatch.confirm(order, driver, getActiveDeliveries(dispatcher));
+        Route pickup = dispatch.confirm(order, driver, getActiveDeliveries(dispatcher));
+        auth.saveChanges();
+        return pickup;
     }
 
     public void pickUp(Driver driver, String orderId) {
         requireOrder(driver, orderId).pickUp(driver);
+        auth.saveChanges();
     }
 
     public void startTransit(Driver driver, String orderId) {
-        requireOrder(driver, orderId).startTransit(driver);
+        Order order = requireOrder(driver, orderId);
+        order.startTransit(driver);
+        auth.saveChanges();
+        if (auth.isPersistent()) auth.state.startTrip(order);
     }
 
     public void completeDelivery(Driver driver, String orderId) {
         requireOrder(driver, orderId).completeDelivery(driver);
+        auth.state.stopTrip(orderId);
+        auth.saveChanges();
     }
 
     private Order requireOrder(User user, String orderId) {

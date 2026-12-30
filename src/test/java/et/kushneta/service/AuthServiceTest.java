@@ -68,6 +68,7 @@ public class AuthServiceTest {
             System.out.println("All authentication checks passed.");
         } finally {
             Files.deleteIfExists(file);
+            Files.deleteIfExists(directory.resolve("accounts.bak"));
             Files.deleteIfExists(directory);
         }
     }

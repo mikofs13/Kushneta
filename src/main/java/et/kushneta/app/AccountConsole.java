@@ -20,7 +20,7 @@ public final class AccountConsole {
             return;
         }
         Path directory = Path.of(System.getProperty("user.home"), ".kushneta");
-        try (AuthService auth = new AuthService(directory)) {
+        try (AuthService auth = openSession(console, directory)) {
             User signedIn = null;
             while (true) {
                 try {
@@ -63,8 +63,21 @@ public final class AccountConsole {
             }
         } catch (java.io.EOFException end) {
             console.printf("%nSigned out.%n");
-        } catch (IOException error) {
-            System.err.println("Cannot open or save accounts: " + error.getMessage());
+        } catch (IOException | java.io.UncheckedIOException error) {
+            System.err.println("Cannot open or save the project: " + error.getMessage());
+        }
+    }
+
+    private static AuthService openSession(Console console, Path directory) throws IOException {
+        try {
+            return new AuthService(directory);
+        } catch (IOException failure) {
+            if (!java.nio.file.Files.isRegularFile(directory.resolve("accounts.bak"))) throw failure;
+            console.printf("Cannot read the saved project. %s%n", failure.getMessage());
+            String choice = read(console, "Restore the previous save? The current file will be kept separately. (yes/no)");
+            if (!choice.equalsIgnoreCase("yes")) throw failure;
+            AuthService.restoreBackup(directory);
+            return new AuthService(directory);
         }
     }
 
