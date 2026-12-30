@@ -34,6 +34,13 @@ public class Order {
     public Order(String orderId, String customerId, String restaurantId,
                  String pickupLocationId, String destinationId, List<OrderLine> orderLines,
                  DeliveryType deliveryType, BigDecimal deliveryFee, Route deliveryRoute) {
+        this(orderId, customerId, restaurantId, pickupLocationId, destinationId, orderLines,
+                deliveryType, deliveryFee, deliveryRoute, Instant.now());
+    }
+
+    private Order(String orderId, String customerId, String restaurantId,
+                  String pickupLocationId, String destinationId, List<OrderLine> orderLines,
+                  DeliveryType deliveryType, BigDecimal deliveryFee, Route deliveryRoute, Instant placedAt) {
         this.orderId = requireId(orderId, "Order ID");
         this.customerId = requireId(customerId, "Customer ID");
         this.restaurantId = requireId(restaurantId, "Restaurant ID");
@@ -59,7 +66,34 @@ public class Order {
         this.deliveryType = deliveryType;
         this.deliveryFee = deliveryFee;
         this.deliveryRoute = deliveryRoute;
-        this.placedAt = Instant.now();
+        this.placedAt = placedAt;
+    }
+
+    // Restore the original receipt and timestamps without repeating checkout or driver actions.
+    public static Order restore(String id, String customerId, String restaurantId, String pickup,
+                                String destination, List<OrderLine> lines, DeliveryType type,
+                                BigDecimal fee, Route route, Instant placed, OrderStatus status,
+                                Driver driver, String vehicleId, Instant started, Instant delivered) {
+        Order order = new Order(id, customerId, restaurantId, pickup, destination, lines, type, fee, route, placed);
+        boolean hasStarted = status == OrderStatus.IN_TRANSIT || status == OrderStatus.DELIVERED;
+        if (!pickup.equals(route.getLocations().getFirst()) || !destination.equals(route.getLocations().getLast())
+                || (started != null) != hasStarted || (delivered != null) != (status == OrderStatus.DELIVERED)
+                || (started != null && started.isBefore(placed))
+                || (delivered != null && delivered.isBefore(started))) {
+            throw new IllegalArgumentException("Invalid route or delivery times.");
+        }
+        if (status == OrderStatus.PENDING) {
+            if (driver != null || vehicleId != null) throw new IllegalArgumentException("Pending order has a driver.");
+            return order;
+        }
+        if (driver == null) throw new IllegalArgumentException("Missing driver.");
+        order.driverId = driver.getUserId();
+        order.vehicleId = requireId(vehicleId, "Vehicle ID");
+        order.transitStartedAt = started;
+        order.deliveredAt = delivered;
+        order.status = status;
+        if (status != OrderStatus.DELIVERED) driver.restoreDelivery(order);
+        return order;
     }
 
     private static String requireId(String value, String field) {

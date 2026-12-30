@@ -21,7 +21,7 @@ import java.util.function.Predicate;
 
 
 public class OrderService {
-    private final Map<String, Order> orders = new LinkedHashMap<>();
+    private final Map<String, Order> orders;
     private final AuthService auth;
     private final DispatchService dispatch;
     private final RoadGraph map;
@@ -29,6 +29,7 @@ public class OrderService {
 
     public OrderService(AuthService auth, RoadGraph map) {
         this.auth = java.util.Objects.requireNonNull(auth);
+        this.orders = auth.orders();
         this.map = java.util.Objects.requireNonNull(map);
         this.dispatch = new DispatchService(map);
     }

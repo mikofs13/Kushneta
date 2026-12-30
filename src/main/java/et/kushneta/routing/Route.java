@@ -6,7 +6,10 @@ public class Route {
     private final List<String> locations;
     private final long totalMetres;
 
-    Route(List<String> locations, long totalMetres) {
+    public Route(List<String> locations, long totalMetres) {
+        if (locations.isEmpty() || totalMetres < 0 || locations.stream().anyMatch(String::isBlank)) {
+            throw new IllegalArgumentException("Invalid route.");
+        }
         this.locations = List.copyOf(locations);
         this.totalMetres = totalMetres;
     }

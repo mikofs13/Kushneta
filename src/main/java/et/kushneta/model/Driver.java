@@ -100,6 +100,15 @@ public class Driver extends User {
         activeDelivery = order;
     }
 
+    // Restoring an existing assignment is different from accepting a new job.
+    void restoreDelivery(Order order) {
+        if (isBusy() || !hasVehicle() || !vehicle.getVehicleId().equals(order.getVehicleId())
+                || order.calculateTotalWeight() > vehicle.getCapacityGrams()) {
+            throw new IllegalArgumentException("Saved assignment does not match the driver and vehicle.");
+        }
+        activeDelivery = order;
+    }
+
     boolean isAssignedTo(Order order) {
         return activeDelivery == order;
     }

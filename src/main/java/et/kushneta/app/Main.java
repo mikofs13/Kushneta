@@ -166,6 +166,76 @@ public class Main {
                 PricingService.calculateOperatingCost(vehicle, totalMetres));
     }
 
+    private static void testOrderStorage() throws IOException {
+        Path directory = Files.createTempDirectory("kushneta-orders-");
+        char[] password = java.util.UUID.randomUUID().toString().toCharArray();
+        try {
+            try (AuthService auth = new AuthService(directory)) {
+                prepareDemoOrders(auth, password);
+            }
+
+            // Restart with one finished delivery and one still on the road.
+            try (AuthService auth = new AuthService(directory)) {
+                OrderService service = new OrderService(auth, createDemoMap());
+                Customer customer = (Customer) auth.login("abel", password);
+                for (Order order : service.getCustomerHistory(customer)) {
+                    System.out.printf("%s: %s, %.2f ETB%n", order.getDestinationId(),
+                            order.getStatus(), order.calculateTotalPrice());
+                }
+                auth.logout();
+                Driver driver = (Driver) auth.login("kaleb", password);
+                Order trip = service.getDriverAssignments(driver).getFirst();
+                System.out.println("Kaleb busy: " + driver.isBusy() + ", route: " + trip.getDeliveryRoute());
+                service.completeDelivery(driver, trip.getOrderId());
+            }
+
+            // Reopen once more to check the confirmation was saved.
+            try (AuthService auth = new AuthService(directory)) {
+                OrderService service = new OrderService(auth, createDemoMap());
+                Dispatcher dispatcher = (Dispatcher) auth.login("selam", password);
+                System.out.println("Completed: " + service.getCompletedDeliveries(dispatcher).size());
+                System.out.println("Active: " + service.getActiveDeliveries(dispatcher).size());
+                System.out.println("Kaleb busy: " + auth.drivers().getFirst().isBusy());
+            }
+        } finally {
+            Files.deleteIfExists(directory.resolve("accounts.bin"));
+            Files.deleteIfExists(directory);
+        }
+    }
+
+    private static void prepareDemoOrders(AuthService auth, char[] password) {
+        OrderService service = new OrderService(auth, createDemoMap());
+        Dispatcher dispatcher = auth.setupDispatcher("selam", "Selam", password);
+        Customer customer = auth.registerCustomer("abel", "Abel", password);
+        auth.login("abel", password);
+        Restaurant cafe = new Restaurant("R001", "Buna Cafe", "Lebu", "0911111111", true);
+        MenuItem burger = new MenuItem("B1", "Burger", BigDecimal.valueOf(300), 500, 10, true);
+        cafe.addMenuItem(burger);
+        Cart cart = new Cart(cafe);
+        cart.addItem("B1", 2);
+        Order first = service.placeOrder(customer, service.quote(customer, cart, "Bole", DeliveryType.STANDARD));
+        cart.addItem("B1", 1);
+        Order second = service.placeOrder(customer, service.quote(customer, cart, "Mexico", DeliveryType.EXPRESS));
+        burger.updatePrice(BigDecimal.valueOf(400));
+        auth.logout();
+
+        auth.login("selam", password);
+        Driver kaleb = auth.createDriver("kaleb", "Kaleb", password, "Lebu");
+        kaleb.assignVehicle(new Motorcycle("V001", "MOTO-001"));
+        kaleb.goOnDuty();
+        for (Order order : List.of(first, second)) {
+            String id = order.getOrderId();
+            service.assignDriver(dispatcher, id, kaleb);
+            auth.logout();
+            auth.login("kaleb", password);
+            service.pickUp(kaleb, id);
+            service.startTransit(kaleb, id);
+            if (order == first) service.completeDelivery(kaleb, id);
+            auth.logout();
+            auth.login("selam", password);
+        }
+    }
+
     private static void testDriverStorage() throws IOException {
         Path directory = Files.createTempDirectory("kushneta-drivers-");
         char[] password = java.util.UUID.randomUUID().toString().toCharArray();
@@ -773,6 +843,10 @@ public class Main {
     }
 
     public static void main(String[] args) throws InterruptedException, IOException {
+        if (args.length > 0 && "orders".equalsIgnoreCase(args[0])) {
+            testOrderStorage();
+            return;
+        }
         if (args.length > 0 && "drivers".equalsIgnoreCase(args[0])) {
             testDriverStorage();
             return;

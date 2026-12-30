@@ -10,6 +10,7 @@ public final class AuthService implements AutoCloseable {
     record Account(User user, PasswordHasher.Credential credential) {}
 
     private final Map<String, Account> accounts = new LinkedHashMap<>();
+    private final Map<String, Order> orders = new LinkedHashMap<>();
     private final Session session = new Session();
     private final AccountStore store;
     private boolean closed;
@@ -21,7 +22,12 @@ public final class AuthService implements AutoCloseable {
 
     public AuthService(Path directory) throws IOException {
         store = new AccountStore(directory);
-        store.load(accounts);
+        store.load(accounts, orders);
+    }
+
+    // Every OrderService in this session uses the same restored orders.
+    Map<String, Order> orders() {
+        return orders;
     }
 
     static String normalize(String name) {
@@ -61,7 +67,7 @@ public final class AuthService implements AutoCloseable {
         Account account = new Account(user, PasswordHasher.create(password));
         accounts.put(key, account);
         try {
-            if (store != null) store.save(accounts.values());
+            if (store != null) store.save(accounts.values(), orders.values());
         } catch (IOException failure) {
             accounts.remove(key);
             throw new IllegalStateException("Could not save the account.", failure);
@@ -117,6 +123,6 @@ public final class AuthService implements AutoCloseable {
     public void close() throws IOException {
         logout();
         closed = true;
-        if (store != null && !accounts.isEmpty()) store.save(accounts.values());
+        if (store != null && !accounts.isEmpty()) store.save(accounts.values(), orders.values());
     }
 }

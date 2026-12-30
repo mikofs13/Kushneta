@@ -1,14 +1,16 @@
 package et.kushneta.service;
 
 import et.kushneta.model.*;
+import et.kushneta.storage.OrderStore;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
 
-/** Local accounts, including each driver's duty status and linked vehicle. */
+/** Save accounts and their orders together so active assignments stay in sync. */
 final class AccountStore {
     private static final String OLD_FORMAT = "Kushneta-accounts-v1-PBKDF2-HMAC-SHA256";
-    private static final String FORMAT = "Kushneta-accounts-v2-PBKDF2-HMAC-SHA256";
+    private static final String DRIVER_FORMAT = "Kushneta-accounts-v2-PBKDF2-HMAC-SHA256";
+    private static final String FORMAT = "Kushneta-accounts-v3-PBKDF2-HMAC-SHA256";
     private final Path file;
 
     AccountStore(Path directory) throws IOException {
@@ -16,16 +18,18 @@ final class AccountStore {
         file = directory.resolve("accounts.bin");
     }
 
-    void load(Map<String, AuthService.Account> accounts) throws IOException {
+    void load(Map<String, AuthService.Account> accounts, Map<String, Order> orders) throws IOException {
         if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) return;
         try (DataInputStream in = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
             String version = in.readUTF();
             boolean oldFormat = OLD_FORMAT.equals(version);
-            if ((!oldFormat && !FORMAT.equals(version)) || in.readInt() != PasswordHasher.ITERATIONS) {
+            boolean hasOrders = FORMAT.equals(version);
+            if ((!oldFormat && !DRIVER_FORMAT.equals(version) && !hasOrders)
+                    || in.readInt() != PasswordHasher.ITERATIONS) {
                 throw new IOException("Unsupported account file.");
             }
             int count = in.readInt();
-            Set<String> ids = new HashSet<>();
+            Map<String, User> usersById = new HashMap<>();
             Set<String> vehicleIds = new HashSet<>();
             int dispatchers = 0;
             for (int i = 0; i < count; i++) {
@@ -33,7 +37,7 @@ final class AccountStore {
                 String id = in.readUTF();
                 String username = in.readUTF();
                 String display = in.readUTF();
-                if (!ids.add(id) || !username.equals(AuthService.normalize(username)) || accounts.containsKey(username)) {
+                if (usersById.containsKey(id) || !username.equals(AuthService.normalize(username)) || accounts.containsKey(username)) {
                     throw new IOException("Invalid account identity.");
                 }
                 User user = switch (role) {
@@ -51,14 +55,16 @@ final class AccountStore {
                 in.readFully(salt);
                 in.readFully(hash);
                 accounts.put(username, new AuthService.Account(user, new PasswordHasher.Credential(salt, hash)));
+                usersById.put(id, user);
             }
+            if (hasOrders) OrderStore.read(in, orders, usersById);
             if (dispatchers != 1 || in.read() != -1) throw new IOException("Invalid account file.");
         } catch (IllegalArgumentException | EOFException e) {
             throw new IOException("The account file is damaged. Restore a backup.", e);
         }
     }
 
-    void save(Collection<AuthService.Account> accounts) throws IOException {
+    void save(Collection<AuthService.Account> accounts, Collection<Order> orders) throws IOException {
         Path temp = Files.createTempFile(file.getParent(), "accounts-", ".tmp");
         try {
             try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)))) {
@@ -80,6 +86,7 @@ final class AccountStore {
                     out.write(account.credential().salt());
                     out.write(account.credential().hash());
                 }
+                OrderStore.write(out, orders);
             }
             Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
@@ -88,8 +95,7 @@ final class AccountStore {
     }
 
     private void writeDriverDetails(DataOutputStream out, Driver driver, Set<String> vehicleIds) throws IOException {
-        // Until active orders can be restored, a busy driver must not reopen as available.
-        out.writeBoolean(driver.isOnDuty() && !driver.isBusy());
+        out.writeBoolean(driver.isOnDuty());
         out.writeBoolean(driver.hasVehicle());
         if (!driver.hasVehicle()) return;
 
